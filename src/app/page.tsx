@@ -1,7 +1,15 @@
 "use client";
 
 import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
+import { Topbar, useAppearanceState } from "@/components/Topbar";
+import {
+  CopyIcon,
+  DownloadIcon,
+  FileInputIcon,
+  PlusIcon,
+  SparklesIcon,
+  UploadIcon,
+} from "@/components/Icons";
 import { copyText } from "@/lib/clipboard";
 import { validateQuiz, type AnswerKey, type QuizFile } from "@/lib/quiz/import";
 import {
@@ -81,6 +89,8 @@ function slug(value: string) {
 }
 
 export default function Home() {
+  const { theme, toggleTheme, accent, setAccent } = useAppearanceState();
+
   // Manual JSON / Prompt States (Retained for secondary import)
   const [jsonText, setJsonText] = useState("");
   const [quiz, setQuiz] = useState<QuizFile | null>(null);
@@ -111,6 +121,9 @@ export default function Home() {
   const [importInputText, setImportInputText] = useState("");
   const [importResult, setImportResult] = useState<ImportValidationResult | null>(null);
   const [importConfirmOverwrite, setImportConfirmOverwrite] = useState(false);
+  const [isComposerOpen, setIsComposerOpen] = useState(false);
+  const [composerMode, setComposerMode] = useState<"upload" | "json">("upload");
+  const [hoveredActionHint, setHoveredActionHint] = useState("");
 
   // Shared Session State
   const [sharedSession, setSharedSession] = useState<StudySession | null>(null);
@@ -702,13 +715,38 @@ export default function Home() {
     }
   }
 
+  function goToQuestion(targetIndex: number) {
+    if (!quiz) return;
+    const bounded = Math.max(0, Math.min(targetIndex, quiz.questions.length - 1));
+    const targetQuestion = quiz.questions[bounded];
+    const existingAttempt = attempts[targetQuestion.id];
+    setIndex(bounded);
+    setChoice(existingAttempt?.selected ?? null);
+    setRevealed(Boolean(existingAttempt));
+  }
+
   function advance() {
     if (!quiz) return;
     if (index + 1 < quiz.questions.length) {
-      setIndex(index + 1);
-      setChoice(null);
-      setRevealed(false);
+      goToQuestion(index + 1);
     }
+  }
+
+  function downloadAnswerSheet() {
+    if (!quiz || !answerSheet) return;
+    download(`${slug(quiz.title)}-answers.md`, answerSheet, "text/markdown;charset=utf-8");
+  }
+
+  function renderTopbar(statusLabel?: string) {
+    return (
+      <Topbar
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        accent={accent}
+        onChangeAccent={setAccent}
+        statusLabel={statusLabel}
+      />
+    );
   }
 
   async function copy(text: string, label: string) {
@@ -758,6 +796,7 @@ export default function Home() {
         onDownload={downloadSharedSession}
         onImportFile={onSessionFile}
         onHome={returnToImport}
+        topbar={renderTopbar("shared session")}
       />
     );
   }
@@ -769,6 +808,7 @@ export default function Home() {
         importError={sessionFileError}
         onImportFile={onSessionFile}
         onHome={returnToImport}
+        topbar={renderTopbar("session error")}
       />
     );
   }
@@ -789,6 +829,7 @@ export default function Home() {
         reportCopyError={reportCopyError}
         onCopyReport={copyStudyReport}
         onRestart={activeSession ? restartStudySession : undefined}
+        topbar={renderTopbar("session complete")}
         onNew={() => {
           if (activeSession) {
             setQuiz(null);
@@ -810,90 +851,180 @@ export default function Home() {
   if (quiz) {
     const q = quiz.questions[index];
     const response = attempts[q.id];
+    const answeredCount = Object.keys(attempts).length;
     return (
       <main className="app-shell">
-        <Topbar />
-        <section className="quiz-wrap">
-          <div className="quiz-heading">
-            <span className="eyebrow">{activeSession?.title ?? quiz.title}</span>
-            <span className="count">
-              Question {index + 1} <span>of {quiz.questions.length}</span>
-            </span>
-          </div>
-          {activeSession && (
-            <p className="session-progress-note">Session {activeSession.session_id} · your answers are saved in this browser only.</p>
-          )}
-          {progressWarning && (
-            <p className="inline-notice" role="status">
-              {progressWarning}
-            </p>
-          )}
-          <div className="progress-track">
-            <span style={{ width: `${((index + (response ? 1 : 0)) / quiz.questions.length) * 100}%` }} />
-          </div>
-          <div className="quiz-card">
-            <div className="question-meta">
-              {q.question_source && (
-                <span className={`source-badge source-${q.question_source}`}>
-                  {q.question_source === "extracted" ? "Past Paper" : q.question_source === "adapted" ? "Adapted Exam" : "AI Generated"}
-                </span>
-              )}
-              {q.chapter && <span>{q.chapter}</span>}
-              <span>{q.topic_reference}</span>
-              {q.source_reference && <span>{q.source_reference}</span>}
+        {renderTopbar(`session: ${answeredCount}/${quiz.questions.length} confirmed`)}
+        <section className="quiz-workspace">
+          <aside className="quiz-sidebar" aria-label="Session navigator">
+            <div className="quiz-sidebar-header">
+              <span className="eyebrow">Active session</span>
+              <h2 className="quiz-sidebar-title">{activeSession?.title ?? quiz.title}</h2>
             </div>
-            <h1>{q.question}</h1>
-            <div className="answer-list">
-              {(["A", "B", "C", "D"] as AnswerKey[]).map((key) => (
+            <div className="sidebar-progress-meta">
+              <span>Progress</span>
+              <span>
+                {answeredCount}/{quiz.questions.length}
+              </span>
+            </div>
+            <div className="progress-track">
+              <span style={{ width: `${(answeredCount / quiz.questions.length) * 100}%` }} />
+            </div>
+
+            <div className="question-nav-grid" role="navigation" aria-label="Question list">
+              {quiz.questions.map((item, qIdx) => {
+                const itemAttempt = attempts[item.id];
+                const isActive = qIdx === index;
+                const statusClass = itemAttempt
+                  ? itemAttempt.correct
+                    ? "answered-good"
+                    : "answered-bad"
+                  : "";
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`q-nav-btn ${isActive ? "active" : ""} ${statusClass}`}
+                    onClick={() => goToQuestion(qIdx)}
+                    aria-label={`Question ${qIdx + 1}`}
+                    aria-current={isActive ? "step" : undefined}
+                  >
+                    {String(qIdx + 1).padStart(2, "0")}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="sidebar-actions">
+              <button
+                type="button"
+                className="button-secondary"
+                onClick={downloadAnswerSheet}
+                title="Download all available questions, answers, and explanations"
+              >
+                Download Q&amp;A <span>↓</span>
+              </button>
+              {!activeSession && (
                 <button
-                  key={key}
-                  className={`answer-option ${choice === key ? "chosen" : ""} ${revealed && key === q.correct_answer ? "right-option" : ""} ${
-                    revealed && choice === key && !response?.correct ? "wrong-option" : ""
-                  }`}
-                  onClick={() => !revealed && setChoice(key)}
-                  disabled={revealed}
+                  type="button"
+                  className="button-secondary"
+                  onClick={() => showSharedSession(createStudySession(quiz))}
                 >
-                  <span className="answer-letter">{key}</span>
-                  <span>{q.options[key]}</span>
-                  {revealed && key === q.correct_answer && <span className="option-mark">Correct</span>}
-                </button>
-              ))}
-            </div>
-            {revealed && (
-              <div className={`explanation ${response?.correct ? "explanation-good" : "explanation-review"}`}>
-                <strong>{response?.correct ? "That’s right" : `The correct answer is ${q.correct_answer}`}</strong>
-                <p>{q.explanation}</p>
-              </div>
-            )}
-            <div className="quiz-actions">
-              <span className="quiet-label">{Object.keys(attempts).length} answered</span>
-              {!revealed ? (
-                <button className="button-primary" disabled={!choice} onClick={submitAnswer}>
-                  Check answer <span>→</span>
-                </button>
-              ) : (
-                <button className="button-primary" onClick={advance}>
-                  {index + 1 === quiz.questions.length ? "See your results" : "Next question"} <span>→</span>
+                  Share quiz <span>↗</span>
                 </button>
               )}
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => {
+                  setQuiz(null);
+                  setAttempts({});
+                  if (activeSession) setActiveSession(null);
+                  else setNotice("Your session has been cleared.");
+                }}
+              >
+                End session
+              </button>
+            </div>
+          </aside>
+
+          <div className="quiz-main">
+            <div className="quiz-heading">
+              <span className="eyebrow">Prompt // Q{String(index + 1).padStart(2, "0")}</span>
+              <span className="count">
+                Question {index + 1} <span>of {quiz.questions.length}</span>
+              </span>
+            </div>
+            {activeSession && (
+              <p className="session-progress-note">
+                Session {activeSession.session_id} · your answers are saved in this browser only.
+              </p>
+            )}
+            {progressWarning && (
+              <p className="inline-notice" role="status">
+                {progressWarning}
+              </p>
+            )}
+
+            <div className="quiz-card">
+              <div className="chat-turn-header">
+                <span className="chat-role-badge">
+                  <span>&gt;_</span> recall.tutor
+                </span>
+                <div className="question-meta">
+                  {q.question_source && (
+                    <span className={`source-badge source-${q.question_source}`}>
+                      {q.question_source === "extracted"
+                        ? "Past Paper"
+                        : q.question_source === "adapted"
+                        ? "Adapted Exam"
+                        : "AI Generated"}
+                    </span>
+                  )}
+                  {q.chapter && <span>{q.chapter}</span>}
+                  <span>{q.topic_reference}</span>
+                  {q.source_reference && <span>{q.source_reference}</span>}
+                </div>
+              </div>
+
+              <h1>{q.question}</h1>
+
+              <div className="answer-list">
+                {(["A", "B", "C", "D"] as AnswerKey[]).map((key) => (
+                  <button
+                    key={key}
+                    className={`answer-option ${choice === key ? "chosen" : ""} ${
+                      revealed && key === q.correct_answer ? "right-option" : ""
+                    } ${revealed && choice === key && !response?.correct ? "wrong-option" : ""}`}
+                    onClick={() => !revealed && setChoice(key)}
+                    disabled={revealed}
+                  >
+                    <span className="answer-letter">{key}</span>
+                    <span>{q.options[key]}</span>
+                    {revealed && key === q.correct_answer && <span className="option-mark">Correct</span>}
+                  </button>
+                ))}
+              </div>
+
+              {revealed && (
+                <div className={`explanation ${response?.correct ? "explanation-good" : "explanation-review"}`}>
+                  <strong>{response?.correct ? "✓ That’s right" : `✕ The correct answer is ${q.correct_answer}`}</strong>
+                  <p>{q.explanation}</p>
+                </div>
+              )}
+
+              <div className="quiz-actions">
+                <span className="quiet-label">{answeredCount} confirmed</span>
+                <div className="quiz-action-buttons">
+                  {index > 0 && (
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      onClick={() => goToQuestion(index - 1)}
+                    >
+                      <span>←</span> Previous
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    onClick={downloadAnswerSheet}
+                  >
+                    Download Q&amp;A <span>↓</span>
+                  </button>
+                  {!revealed ? (
+                    <button className="button-primary" disabled={!choice} onClick={submitAnswer}>
+                      Check answer <span>→</span>
+                    </button>
+                  ) : (
+                    <button className="button-primary" onClick={advance}>
+                      {index + 1 === quiz.questions.length ? "See your results" : "Next question"} <span>→</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
-          {!activeSession && (
-            <button className="button-secondary" onClick={() => showSharedSession(createStudySession(quiz))}>
-              Share quiz
-            </button>
-          )}
-          <button
-            className="text-button"
-            onClick={() => {
-              setQuiz(null);
-              setAttempts({});
-              if (activeSession) setActiveSession(null);
-              else setNotice("Your session has been cleared.");
-            }}
-          >
-            End session
-          </button>
         </section>
       </main>
     );
@@ -901,308 +1032,341 @@ export default function Home() {
 
   const aiPrompt = makeQuestionPrompt(questionCount, focus);
 
+  function openComposer(mode?: "upload" | "json") {
+    if (mode) setComposerMode(mode);
+    setIsComposerOpen(true);
+  }
+
   return (
     <main className="app-shell">
-      <Topbar />
+      {renderTopbar()}
 
-      <section className="intro">
-        <div className="intro-copy">
-          <span className="eyebrow">A better way to revise</span>
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept=".pdf,.txt,application/pdf,text/plain"
+        style={{ display: "none" }}
+        onChange={(e) => {
+          if (e.target.files?.length) {
+            handleFiles(e.target.files);
+            openComposer("upload");
+          }
+        }}
+      />
+
+      <section className="minimal-landing">
+        <div className="minimal-hero">
           <h1>
-            Make your study material
-            <br />
-            <em>ask you back.</em>
+            Make study material. <em>Ask it back.</em>
           </h1>
-          <p>
-            Upload your textbooks, lecture notes, and past examination papers. Recall Lab analyzes the material,
-            cross-references exam patterns, and generates an interactive study quiz directly inside the app.
+          <p className="minimal-subtitle">
+            Turn your learning material into an interactive recall session.
           </p>
-        </div>
-        <div className="intro-art" aria-hidden="true">
-          <span className="orbit orbit-one" />
-          <span className="orbit orbit-two" />
-          <span className="art-card art-card-back">A / B / C / D</span>
-          <span className="art-card art-card-front">
-            <i>✳</i>
-            <b>
-              Recall
-              <br />
-              beats rereading.
-            </b>
-            <small>01 / study note</small>
-          </span>
-          <span className="art-dot" />
-        </div>
-      </section>
 
-      <section className="workflow">
-        <div className="section-heading">
-          <div>
-            <span className="eyebrow">Three small steps</span>
-            <h2>From notes to knowing</h2>
-          </div>
-          <span className="step-note">No external prompts needed. Everything runs in Recall Lab.</span>
-        </div>
-        <div className="steps">
-          <article className="step">
-            <span className="step-number">01</span>
-            <h3>Upload your materials</h3>
-            <p>Add your textbook, lecture notes, past papers, or CATs. The system supports multi-document sessions.</p>
-          </article>
-          <article className="step">
-            <span className="step-number">02</span>
-            <h3>Configure & Generate</h3>
-            <p>Select your question count, optional chapter focus, and difficulty. Groq AI indexes and creates your quiz.</p>
-          </article>
-          <article className="step">
-            <span className="step-number">03</span>
-            <h3>Practice & Review</h3>
-            <p>Test your active recall with immediate explanations, scoring, and a targeted chapter revision report.</p>
-          </article>
-        </div>
-      </section>
+          <button
+            type="button"
+            className="plus-trigger"
+            aria-expanded={isComposerOpen}
+            onClick={() => setIsComposerOpen((open) => !open)}
+          >
+            <span className="plus-circle" aria-hidden="true">
+              <PlusIcon size={20} />
+            </span>
+            <span className="plus-title">Add study material</span>
+            <span className="plus-sub">Upload a file or paste your content</span>
+          </button>
 
-      {/* Main In-App AI Question Generation Workspace */}
-      <section className="workspace">
-        <div className="workspace-main">
-          <div className="section-heading">
-            <div>
-              <span className="eyebrow">AI Study Studio</span>
-              <h2>Generate Practice Questions</h2>
-            </div>
-            <span className="file-label">Direct AI Generation</span>
-          </div>
-
-          <div className="import-panel">
-            {/* Multi-Document Upload Dropzone */}
-            <div
-              className={`upload-zone ${dragActive ? "drag-active" : ""}`}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragActive(true);
+          <div className="icon-action-bar" role="toolbar" aria-label="Study workspace actions">
+            <button
+              type="button"
+              className="icon-action-btn"
+              onClick={() => {
+                openComposer("upload");
+                triggerAiGeneration();
               }}
-              onDragLeave={() => setDragActive(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragActive(false);
-                if (e.dataTransfer.files?.length) {
-                  handleFiles(e.dataTransfer.files);
-                }
-              }}
-              onClick={() => fileInputRef.current?.click()}
+              disabled={isGenerating || uploadedFiles.length === 0}
+              aria-label="Generate questions from your material"
+              onMouseEnter={() => setHoveredActionHint("Generate questions from your material")}
+              onMouseLeave={() => setHoveredActionHint("")}
+              onFocus={() => setHoveredActionHint("Generate questions from your material")}
+              onBlur={() => setHoveredActionHint("")}
             >
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept=".pdf,.txt,application/pdf,text/plain"
-                style={{ display: "none" }}
-                onChange={(e) => {
-                  if (e.target.files?.length) {
-                    handleFiles(e.target.files);
-                  }
-                }}
-              />
-              <div className="upload-zone-inner">
-                <span className="upload-icon">📄</span>
-                <span className="upload-title">Drop your study documents here, or click to browse</span>
-                <span className="upload-hint">
-                  Upload textbooks, lecture notes, past papers, or CATs (PDF & TXT supported up to 50 MB)
-                </span>
-              </div>
-            </div>
+              <SparklesIcon size={17} />
+              <span className="icon-action-tooltip">Generate questions from your material</span>
+            </button>
 
-            {/* Uploaded Documents List */}
-            {uploadedFiles.length > 0 && (
-              <div className="uploaded-files-list">
-                {uploadedFiles.map((item) => (
-                  <div key={item.id} className="file-item">
-                    <div className="file-info">
-                      <span className={`doc-badge badge-${item.detectedType}`}>
-                        {item.detectedType === "past_paper"
-                          ? "Past Paper"
-                          : item.detectedType === "cat"
-                          ? "CAT / Assignment"
-                          : item.detectedType === "textbook"
-                          ? "Textbook"
-                          : item.detectedType === "lecture_notes"
-                          ? "Notes"
-                          : "Reference"}
-                      </span>
-                      <span className="file-name" title={item.name}>
-                        {item.name}
-                      </span>
-                      <span className="file-size">({formatBytes(item.size)})</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="file-remove"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeFile(item.id);
-                      }}
-                      title="Remove file"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+            <button
+              type="button"
+              className="icon-action-btn"
+              onClick={() => {
+                openComposer("upload");
+                fileInputRef.current?.click();
+              }}
+              aria-label="Upload your study material"
+              onMouseEnter={() => setHoveredActionHint("Upload your study material")}
+              onMouseLeave={() => setHoveredActionHint("")}
+              onFocus={() => setHoveredActionHint("Upload your study material")}
+              onBlur={() => setHoveredActionHint("")}
+            >
+              <UploadIcon size={17} />
+              <span className="icon-action-tooltip">Upload your study material</span>
+            </button>
 
-            {/* Quiz Configuration Controls */}
-            <div className="quiz-config-grid">
-              <div className="config-group">
-                <label className="field-label" htmlFor="question-count">
-                  Number of questions
-                </label>
-                <select
-                  id="question-count"
-                  disabled={isGenerating}
-                  value={questionCount}
-                  onChange={(e) => setQuestionCount(Number(e.target.value))}
+            <button
+              type="button"
+              className="icon-action-btn"
+              onClick={handleExportExternalPackage}
+              disabled={isExportingZip || uploadedFiles.length === 0}
+              aria-label="Export study package for external AI"
+              onMouseEnter={() => setHoveredActionHint("Export study package for external AI")}
+              onMouseLeave={() => setHoveredActionHint("")}
+              onFocus={() => setHoveredActionHint("Export study package for external AI")}
+              onBlur={() => setHoveredActionHint("")}
+            >
+              <DownloadIcon size={17} />
+              <span className="icon-action-tooltip">Export study package for external AI</span>
+            </button>
+
+            <button
+              type="button"
+              className="icon-action-btn"
+              onClick={() => openComposer("json")}
+              aria-label="Import your AI-generated results"
+              onMouseEnter={() => setHoveredActionHint("Import your AI-generated results")}
+              onMouseLeave={() => setHoveredActionHint("")}
+              onFocus={() => setHoveredActionHint("Import your AI-generated results")}
+              onBlur={() => setHoveredActionHint("")}
+            >
+              <FileInputIcon size={17} />
+              <span className="icon-action-tooltip">Import your AI-generated results</span>
+            </button>
+
+            <button
+              type="button"
+              className={`icon-action-btn ${copyState === "copied" ? "copy-success" : ""} ${
+                copyState === "error" ? "copy-failure" : ""
+              }`}
+              disabled={copyState === "copying"}
+              onClick={() => copy(aiPrompt, "AI prompt")}
+              aria-label={
+                copyState === "copying"
+                  ? "Copying prompt"
+                  : copyState === "copied"
+                  ? "Copied!"
+                  : copyState === "error"
+                  ? "Copy failed"
+                  : "Copy prompt"
+              }
+              onMouseEnter={() => setHoveredActionHint("Copy the AI prompt")}
+              onMouseLeave={() => setHoveredActionHint("")}
+              onFocus={() => setHoveredActionHint("Copy the AI prompt")}
+              onBlur={() => setHoveredActionHint("")}
+            >
+              <CopyIcon size={17} />
+              <span className="icon-action-tooltip">
+                {copyState === "copied" ? "Copied!" : copyState === "error" ? "Copy failed" : "Copy the AI prompt"}
+              </span>
+            </button>
+          </div>
+
+          <p className="action-hint-caption" aria-live="polite">
+            {hoveredActionHint || "Secondary actions revealed through interaction"}
+          </p>
+
+          {copyError && (
+            <p className="inline-error" role="alert">
+              {copyError}
+            </p>
+          )}
+          {manualCopy && (
+            <textarea
+              className="manual-copy-field"
+              aria-label="Select and copy the prompt"
+              readOnly
+              value={aiPrompt}
+              onFocus={(event) => event.currentTarget.select()}
+              onClick={(event) => event.currentTarget.select()}
+            />
+          )}
+        </div>
+
+        {isComposerOpen && (
+          <div className="composer-drawer">
+            <div className="import-panel">
+              <div className="composer-tabs" role="tablist" aria-label="Study material mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={composerMode === "upload"}
+                  className={`composer-tab ${composerMode === "upload" ? "active" : ""}`}
+                  onClick={() => setComposerMode("upload")}
                 >
-                  <option value={5}>5 questions</option>
-                  <option value={10}>10 questions</option>
-                  <option value={15}>15 questions</option>
-                  <option value={20}>20 questions</option>
-                  <option value={30}>30 questions</option>
-                </select>
-              </div>
-
-              <div className="config-group">
-                <label className="field-label" htmlFor="difficulty-select">
-                  Difficulty level
-                </label>
-                <select
-                  id="difficulty-select"
-                  disabled={isGenerating}
-                  value={difficulty}
-                  onChange={(e) => setDifficulty(e.target.value as any)}
+                  Upload &amp; Generate
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={composerMode === "json"}
+                  className={`composer-tab ${composerMode === "json" ? "active" : ""}`}
+                  onClick={() => setComposerMode("json")}
                 >
-                  <option value="mixed">Mixed (Balanced)</option>
-                  <option value="easy">Foundational (Easy)</option>
-                  <option value="medium">Standard (Medium)</option>
-                  <option value="hard">Advanced (Hard)</option>
-                </select>
+                  Paste / Import JSON
+                </button>
               </div>
 
-              <div className="config-group" style={{ gridColumn: "1 / -1" }}>
-                <label className="field-label" htmlFor="study-focus">
-                  Optional topic or chapter focus
-                </label>
-                <input
-                  id="study-focus"
-                  disabled={isGenerating}
-                  value={focus}
-                  onChange={(e) => setFocus(e.target.value)}
-                  placeholder="e.g. Chapters 2–3, AC Fundamentals, or Phasors"
-                />
-              </div>
-            </div>
-
-            {/* Generation Progress Indicator */}
-            {isGenerating && (
-              <div className="generation-banner" role="status">
-                <span className="pulse-spinner" />
-                <div className="generation-status-text">
-                  <strong>Generating your interactive quiz...</strong>
-                  <p>{generationMessage || "Analyzing uploaded material..."}</p>
-                </div>
-              </div>
-            )}
-
-            {/* Action Buttons */}
-            <div className="import-actions" style={{ marginTop: "20px" }}>
-              <button
-                type="button"
-                className="button-primary"
-                onClick={triggerAiGeneration}
-                disabled={isGenerating || uploadedFiles.length === 0}
-              >
-                {isGenerating ? "Analyzing & Generating…" : "Generate Questions"} <span>→</span>
-              </button>
-              <button
-                type="button"
-                className="button-dark"
-                onClick={handleExportExternalPackage}
-                disabled={isExportingZip || uploadedFiles.length === 0}
-                title="Export reference files and instructions in a ZIP for ChatGPT, Claude, etc."
-              >
-                {isExportingZip ? "Packaging…" : "Export for External AI"} <span>📦</span>
-              </button>
-              <button
-                type="button"
-                className="button-secondary"
-                onClick={() => {
-                  setIsImportModalOpen(true);
-                  if (jsonText.trim() && !importInputText) {
-                    setImportInputText(jsonText);
-                  }
-                }}
-              >
-                Import AI Results <span>📥</span>
-              </button>
-            </div>
-
-            {/* Fallback Banner for Generation / Extraction Failures */}
-            {error && (
-              <div className="fallback-banner" role="alert">
-                <div className="fallback-header">
-                  <span className="fallback-icon">⚠️</span>
-                  <div>
-                    <strong>Automatic generation is temporarily unavailable</strong>
-                    <p>{error}</p>
-                  </div>
-                </div>
-                <p className="fallback-description">
-                  You can export your references and instructions, process them using another AI platform (ChatGPT, Claude, Gemini, etc.), and import the generated results here.
-                </p>
-                <div className="fallback-actions">
-                  <button
-                    type="button"
-                    className="button-primary"
-                    onClick={triggerAiGeneration}
-                    disabled={isGenerating || uploadedFiles.length === 0}
-                  >
-                    Retry Automatic Generation <span>↻</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="button-dark"
-                    onClick={handleExportExternalPackage}
-                    disabled={isExportingZip || uploadedFiles.length === 0}
-                  >
-                    {isExportingZip ? "Packaging…" : "Export for External AI (.zip)"} <span>📦</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="button-secondary"
-                    onClick={() => {
-                      setIsImportModalOpen(true);
-                      if (jsonText.trim() && !importInputText) {
-                        setImportInputText(jsonText);
+              {composerMode === "upload" ? (
+                <>
+                  <div
+                    className={`upload-zone ${dragActive ? "drag-active" : ""}`}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragActive(true);
+                    }}
+                    onDragLeave={() => setDragActive(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragActive(false);
+                      if (e.dataTransfer.files?.length) {
+                        handleFiles(e.dataTransfer.files);
                       }
                     }}
+                    onClick={() => fileInputRef.current?.click()}
                   >
-                    Import AI Results <span>📥</span>
-                  </button>
-                </div>
-              </div>
-            )}
-            {notice && (
-              <p className="inline-notice" role="status">
-                {notice}
-              </p>
-            )}
-          </div>
+                    <div className="upload-zone-inner">
+                      <span className="upload-icon">
+                        <UploadIcon size={20} />
+                      </span>
+                      <span className="upload-title">Drop PDF or TXT study materials here, or click to browse</span>
+                      <span className="upload-hint">Textbooks, lecture notes, past papers, or CATs (up to 50 MB)</span>
+                    </div>
+                  </div>
 
-          {/* Secondary Unobtrusive JSON Import (Requirement 9) */}
-          <div className="secondary-import-wrapper">
-            <details className="secondary-import-details">
-              <summary>Already have a quiz file? Import JSON ▾</summary>
-              <div className="secondary-import-content">
-                <div className="import-panel" style={{ marginTop: "12px" }}>
+                  {uploadedFiles.length > 0 && (
+                    <div className="uploaded-files-list">
+                      {uploadedFiles.map((item) => (
+                        <div key={item.id} className="file-item">
+                          <div className="file-info">
+                            <span className={`doc-badge badge-${item.detectedType}`}>
+                              {item.detectedType === "past_paper"
+                                ? "Past Paper"
+                                : item.detectedType === "cat"
+                                ? "CAT / Assignment"
+                                : item.detectedType === "textbook"
+                                ? "Textbook"
+                                : item.detectedType === "lecture_notes"
+                                ? "Notes"
+                                : "Reference"}
+                            </span>
+                            <span className="file-name" title={item.name}>
+                              {item.name}
+                            </span>
+                            <span className="file-size">({formatBytes(item.size)})</span>
+                          </div>
+                          <button
+                            type="button"
+                            className="file-remove"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeFile(item.id);
+                            }}
+                            title="Remove file"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="quiz-config-grid">
+                    <div className="config-group">
+                      <label className="field-label" htmlFor="question-count">
+                        Number of questions
+                      </label>
+                      <select
+                        id="question-count"
+                        disabled={isGenerating}
+                        value={questionCount}
+                        onChange={(e) => setQuestionCount(Number(e.target.value))}
+                      >
+                        <option value={5}>5 questions</option>
+                        <option value={10}>10 questions</option>
+                        <option value={15}>15 questions</option>
+                        <option value={20}>20 questions</option>
+                        <option value={30}>30 questions</option>
+                      </select>
+                    </div>
+
+                    <div className="config-group">
+                      <label className="field-label" htmlFor="difficulty-select">
+                        Difficulty level
+                      </label>
+                      <select
+                        id="difficulty-select"
+                        disabled={isGenerating}
+                        value={difficulty}
+                        onChange={(e) => setDifficulty(e.target.value as "mixed" | "easy" | "medium" | "hard")}
+                      >
+                        <option value="mixed">Mixed (Balanced)</option>
+                        <option value="easy">Foundational (Easy)</option>
+                        <option value="medium">Standard (Medium)</option>
+                        <option value="hard">Advanced (Hard)</option>
+                      </select>
+                    </div>
+
+                    <div className="config-group" style={{ gridColumn: "1 / -1" }}>
+                      <label className="field-label" htmlFor="study-focus">
+                        Optional topic or chapter focus
+                      </label>
+                      <input
+                        id="study-focus"
+                        disabled={isGenerating}
+                        value={focus}
+                        onChange={(e) => setFocus(e.target.value)}
+                        placeholder="e.g. Chapters 2–3, AC Fundamentals, or Phasors"
+                      />
+                    </div>
+                  </div>
+
+                  {isGenerating && (
+                    <div className="generation-banner" role="status">
+                      <span className="pulse-spinner" />
+                      <div className="generation-status-text">
+                        <strong>Generating your interactive quiz...</strong>
+                        <p>{generationMessage || "Analyzing uploaded material..."}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="import-actions" style={{ marginTop: "18px" }}>
+                    <button
+                      type="button"
+                      className="button-primary"
+                      onClick={triggerAiGeneration}
+                      disabled={isGenerating || uploadedFiles.length === 0}
+                    >
+                      {isGenerating ? "Analyzing & Generating…" : "Generate Questions"} <span>→</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      onClick={handleExportExternalPackage}
+                      disabled={isExportingZip || uploadedFiles.length === 0}
+                    >
+                      {isExportingZip ? "Packaging…" : "Export for External AI"}
+                    </button>
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      onClick={() => setComposerMode("json")}
+                    >
+                      Import AI Results
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="secondary-import-content" style={{ marginTop: 0 }}>
                   <label className="field-label" htmlFor="quiz-json">
                     Paste the AI’s JSON here
                   </label>
@@ -1237,6 +1401,18 @@ export default function Home() {
                       Create shareable session
                     </button>
                     <button
+                      type="button"
+                      className="button-secondary"
+                      onClick={() => {
+                        setIsImportModalOpen(true);
+                        if (jsonText.trim() && !importInputText) {
+                          setImportInputText(jsonText);
+                        }
+                      }}
+                    >
+                      Validate &amp; Preview
+                    </button>
+                    <button
                       className="text-button inline"
                       onClick={() => {
                         const raw = JSON.stringify(exampleQuiz, null, 2);
@@ -1252,84 +1428,63 @@ export default function Home() {
                       {sessionFileError}
                     </p>
                   )}
+
+                  <details className="format-details">
+                    <summary>View the required JSON format</summary>
+                    <pre>{JSON.stringify(exampleQuiz, null, 2)}</pre>
+                  </details>
                 </div>
+              )}
 
-                <details className="format-details">
-                  <summary>View the required JSON format</summary>
-                  <pre>{JSON.stringify(exampleQuiz, null, 2)}</pre>
-                </details>
-              </div>
-            </details>
-          </div>
-        </div>
-
-        {/* Sidebar Prompt Panel (Retained for external prompt copy option) */}
-        <aside className="prompt-panel">
-          <div className="prompt-title">
-            <span className="prompt-icon">✳</span>
-            <div>
-              <span className="eyebrow">External AI prompt</span>
-              <h2>Prompt Helper</h2>
+              {error && (
+                <div className="fallback-banner" role="alert">
+                  <div className="fallback-header">
+                    <span className="fallback-icon">⚠️</span>
+                    <div>
+                      <strong>Automatic generation is temporarily unavailable</strong>
+                      <p>{error}</p>
+                    </div>
+                  </div>
+                  <div className="fallback-actions">
+                    <button
+                      type="button"
+                      className="button-primary"
+                      onClick={triggerAiGeneration}
+                      disabled={isGenerating || uploadedFiles.length === 0}
+                    >
+                      Retry Automatic Generation <span>↻</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="button-dark"
+                      onClick={handleExportExternalPackage}
+                      disabled={isExportingZip || uploadedFiles.length === 0}
+                    >
+                      {isExportingZip ? "Packaging…" : "Export for External AI (.zip)"}
+                    </button>
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      onClick={() => {
+                        setIsImportModalOpen(true);
+                        if (jsonText.trim() && !importInputText) {
+                          setImportInputText(jsonText);
+                        }
+                      }}
+                    >
+                      Import AI Results
+                    </button>
+                  </div>
+                </div>
+              )}
+              {notice && (
+                <p className="inline-notice" role="status">
+                  {notice}
+                </p>
+              )}
             </div>
           </div>
-          <p>
-            Prefer generating externally in ChatGPT or Claude? Copy this optimized prompt, paste it with your study files,
-            then import the resulting JSON below.
-          </p>
-
-          <button
-            className={`button-dark full-button ${copyState === "copied" ? "copy-success" : ""} ${
-              copyState === "error" ? "copy-failure" : ""
-            }`}
-            aria-live="polite"
-            disabled={copyState === "copying"}
-            onClick={() => copy(aiPrompt, "AI prompt")}
-          >
-            {copyState === "copying"
-              ? "Copying…"
-              : copyState === "copied"
-              ? "Copied!"
-              : copyState === "error"
-              ? "Copy failed"
-              : "Copy prompt"}
-            <span>{copyState === "copied" ? "✓" : "↗"}</span>
-          </button>
-
-          {copyError && (
-            <p className="inline-error" role="alert">
-              {copyError}
-            </p>
-          )}
-          {manualCopy && (
-            <textarea
-              className="manual-copy-field"
-              aria-label="Select and copy the prompt"
-              readOnly
-              value={aiPrompt}
-              onFocus={(event) => event.currentTarget.select()}
-              onClick={(event) => event.currentTarget.select()}
-            />
-          )}
-
-          <button
-            type="button"
-            className="button-secondary full-button"
-            style={{ marginTop: "10px" }}
-            onClick={handleExportExternalPackage}
-            disabled={isExportingZip || uploadedFiles.length === 0}
-            title={
-              uploadedFiles.length === 0
-                ? "Upload reference files first to export package"
-                : "Download ZIP with references, prompt, and JSON schemas"
-            }
-          >
-            {isExportingZip ? "Packaging…" : "Download Full Study Package (.zip)"} <span>📦</span>
-          </button>
-
-          <p className="privacy-note">
-            When using Recall Lab&apos;s direct generation, your files are analyzed server-side with Groq AI and stay private to your session.
-          </p>
-        </aside>
+        )}
       </section>
 
       {/* Import AI Results Modal Dialog */}
@@ -1371,11 +1526,12 @@ export default function Home() {
                   width: "100%",
                   minHeight: "160px",
                   border: "1px solid var(--line)",
-                  background: "#fafaf6",
+                  background: "var(--surface-alt)",
+                  color: "var(--ink)",
                   padding: "10px",
-                  fontFamily: "monospace",
+                  fontFamily: "var(--mono)",
                   fontSize: "11px",
-                  borderRadius: "3px",
+                  borderRadius: "4px",
                 }}
                 spellCheck={false}
                 placeholder={'{\n  "title": "Study Quiz",\n  "questions": [\n    {\n      "id": "q1",\n      "question": "...",\n      "options": { "A": "...", "B": "...", "C": "...", "D": "..." },\n      "correct_answer": "A",\n      "topic_reference": "...",\n      "explanation": "..."\n    }\n  ]\n}'}
@@ -1430,7 +1586,7 @@ export default function Home() {
             {importResult?.success && importResult.preview && (
               <div className="import-preview-box">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <strong style={{ fontSize: "14px", color: "var(--deep)" }}>
+                  <strong style={{ fontSize: "14px", color: "var(--ink)" }}>
                     ✓ {importResult.preview.title}
                   </strong>
                   <span className="stat-pill">{importResult.preview.questionCount} Questions</span>
@@ -1488,9 +1644,9 @@ export default function Home() {
 
             {/* Overwrite Confirmation Warning */}
             {importConfirmOverwrite && (
-              <div className="validation-error-list" style={{ background: "#fff8f0", borderColor: "#f0d5b8" }}>
-                <strong style={{ color: "var(--orange)" }}>Warning: Active Quiz in Progress</strong>
-                <p style={{ margin: "4px 0 0", fontSize: "11px", color: "#6b4a2f" }}>
+              <div className="validation-error-list" style={{ background: "var(--warn-soft)", borderColor: "var(--warn)" }}>
+                <strong style={{ color: "var(--warn)" }}>Warning: Active Quiz in Progress</strong>
+                <p style={{ margin: "4px 0 0", fontSize: "11px", color: "var(--ink-secondary)" }}>
                   An active quiz with submitted answers is currently open. Importing this study set will replace your current attempt. Are you sure you want to proceed?
                 </p>
               </div>
@@ -1519,43 +1675,30 @@ export default function Home() {
       )}
 
       <footer className="app-footer">
-        <span>
-          Recall Lab <i>·</i> study with intention
+        <span>RECALL ENGINE</span>
+        <span className="status-pill">
+          <span className="status-dot" />
+          Ready
         </span>
-        <span>Your session lives in this tab and is cleared when you leave.</span>
       </footer>
     </main>
   );
 }
 
-function Topbar() {
-  return (
-    <header className="topbar">
-      <Link className="brand" href="/">
-        <span className="brand-mark">r</span>
-        <span>
-          recall<span className="brand-light">lab</span>
-        </span>
-      </Link>
-      <span className="topbar-note">
-        <span className="status-dot" />
-        Your private study space
-      </span>
-    </header>
-  );
-}
-
 function makeAnswerSheet(quiz: QuizFile) {
-  return `# ${quiz.title} — Questions and answers\n\n${quiz.questions
+  const seen = new Set<string>();
+  const uniqueQuestions = quiz.questions.filter((q) => {
+    if (seen.has(q.id)) return false;
+    seen.add(q.id);
+    return true;
+  });
+
+  return `# ${quiz.title} — Questions and Answers\n\n${uniqueQuestions
     .map(
       (q, i) =>
-        `## ${i + 1}. ${q.question}\n\n- **A.** ${q.options.A}\n- **B.** ${q.options.B}\n- **C.** ${q.options.C}\n- **D.** ${
-          q.options.D
-        }\n- **Correct answer:** ${q.correct_answer}. ${q.options[q.correct_answer]}\n- **Topic:** ${q.topic_reference}${
-          q.chapter ? `\n- **Chapter:** ${q.chapter}` : ""
-        }${q.source_reference ? `\n- **Source:** ${q.source_reference}` : ""}\n- **Explanation:** ${q.explanation}`
+        `**Question ${i + 1}**\n\n${q.question}\n\n**Answer**\n\n${q.correct_answer}. ${q.options[q.correct_answer]}\n\n**Explanation**\n\n${q.explanation}`
     )
-    .join("\n\n")}\n`;
+    .join("\n\n---\n\n")}\n`;
 }
 
 function Results({
@@ -1573,6 +1716,7 @@ function Results({
   onNew,
   onCopyReport,
   onRestart,
+  topbar,
 }: {
   quiz: QuizFile;
   attempts: Record<string, Attempt>;
@@ -1588,11 +1732,12 @@ function Results({
   onNew: () => void;
   onCopyReport: () => void;
   onRestart?: () => void;
+  topbar: React.ReactNode;
 }) {
   const percentage = Math.round((score / quiz.questions.length) * 100);
   return (
     <main className="app-shell">
-      <Topbar />
+      {topbar}
       <section className="results-page">
         <div className="results-header">
           <span className="eyebrow">Session complete · {quiz.title}</span>
