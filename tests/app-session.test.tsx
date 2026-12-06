@@ -64,6 +64,8 @@ describe("shared session experience", () => {
 
   it("uses a local recovery reference and downloadable JSON when the share URL is too long", async () => {
     render(<Home />);
+    fireEvent.click(screen.getByRole("button", { name: /add study material/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /paste \/ import json/i }));
     const largeQuiz = { ...quiz, title: "Large source-grounded quiz", questions: [{ ...quiz.questions[0], explanation: "Detailed worked explanation. ".repeat(400) }] };
     fireEvent.change(screen.getByLabelText("Paste the AI’s JSON here"), { target: { value: JSON.stringify(largeQuiz) } });
     fireEvent.click(screen.getByRole("button", { name: /create shareable session/i }));
@@ -99,6 +101,8 @@ describe("shared session experience", () => {
 
   it("creates a landing session from imported quiz JSON without requiring sharing to take a quiz", async () => {
     render(<Home />);
+    fireEvent.click(screen.getByRole("button", { name: /add study material/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /paste \/ import json/i }));
     fireEvent.change(screen.getByLabelText("Paste the AI’s JSON here"), { target: { value: JSON.stringify(quiz) } });
     fireEvent.click(screen.getByRole("button", { name: /create shareable session/i }));
     expect(await screen.findByRole("heading", { name: quiz.title })).toBeTruthy();
@@ -111,6 +115,8 @@ describe("shared session experience", () => {
     Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     render(<Home />);
+    fireEvent.click(screen.getByRole("button", { name: /add study material/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /paste \/ import json/i }));
     fireEvent.change(screen.getByLabelText("Paste the AI’s JSON here"), { target: { value: JSON.stringify(quiz) } });
     fireEvent.click(screen.getByRole("button", { name: /create shareable session/i }));
     await screen.findByRole("heading", { name: quiz.title });
