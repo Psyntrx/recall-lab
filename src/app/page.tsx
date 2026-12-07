@@ -1,15 +1,17 @@
 "use client";
 
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Topbar, useAppearanceState } from "@/components/Topbar";
 import {
   CopyIcon,
   DownloadIcon,
   FileInputIcon,
+  FocusIcon,
   PlusIcon,
   SparklesIcon,
   UploadIcon,
 } from "@/components/Icons";
+import { useSpotlightSurface } from "@/components/useSpotlight";
 import { copyText } from "@/lib/clipboard";
 import { validateQuiz, type AnswerKey, type QuizFile } from "@/lib/quiz/import";
 import {
@@ -32,8 +34,21 @@ import { processDocumentsInBrowser } from "@/lib/document/browser-pipeline";
 import type { DocumentType } from "@/lib/document/types";
 import { buildStudyPackage } from "@/lib/export/external-package";
 import { validateExternalAiJson, type ImportValidationResult } from "@/lib/quiz/import-validation";
+import ExportMenu, { type ExportOptionSpec } from "@/components/ExportMenu";
+import { buildExportFile, buildQuizDocument, buildTextDocument, type ExportFile, type ExportFormat } from "@/lib/export";
 
 type Attempt = { selected: AnswerKey; correct: boolean };
+
+const QUIZ_EXPORT_FORMATS: ExportOptionSpec[] = [
+  { format: "md", label: "Markdown", hint: ".md · plain text" },
+  { format: "docx", label: "Word document", hint: ".docx · editable" },
+  { format: "pdf", label: "PDF document", hint: ".pdf · print ready" },
+];
+
+const REPORT_EXPORT_FORMATS: ExportOptionSpec[] = [
+  { format: "txt", label: "Plain text", hint: ".txt · quick notes" },
+  ...QUIZ_EXPORT_FORMATS,
+];
 
 type UploadedFileItem = {
   id: string;
@@ -115,6 +130,16 @@ export default function Home() {
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Interaction state: focused study layout, question direction and hover peek
+  const [focusMode, setFocusMode] = useState(false);
+  const [navDirection, setNavDirection] = useState<"next" | "prev">("next");
+  const [peek, setPeek] = useState<{ index: number; left: number; top: number } | null>(null);
+  const questionHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const lastIndexRef = useRef(0);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+
+  useSpotlightSurface();
+
   // External AI Export & Import Modal State
   const [isExportingZip, setIsExportingZip] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -175,7 +200,35 @@ export default function Home() {
         : "",
     [quiz, complete, attempts, score, topicStats, activeSession, attemptCompletedAt, attemptCompletedLocal]
   );
-  const answerSheet = useMemo(() => (quiz ? makeAnswerSheet(quiz) : ""), [quiz]);
+  const exportQuiz = useCallback(
+    (format: ExportFormat): Promise<ExportFile> => {
+      if (!quiz) throw new Error("No quiz is loaded.");
+      return buildExportFile({
+        blocks: buildQuizDocument(quiz),
+        format,
+        accent,
+        title: quiz.title,
+        suffix: "Quiz",
+      });
+    },
+    [quiz, accent]
+  );
+
+  const exportReport = useCallback(
+    (format: ExportFormat): Promise<ExportFile> => {
+      if (!quiz) throw new Error("No quiz is loaded.");
+      if (!report.trim()) throw new Error("The study report is not ready yet.");
+      return buildExportFile({
+        blocks: buildTextDocument(`${quiz.title} — Study Report`, report),
+        format,
+        accent,
+        title: quiz.title,
+        suffix: "Study-Report",
+        plainText: report,
+      });
+    },
+    [quiz, report, accent]
+  );
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -236,6 +289,32 @@ export default function Home() {
       setProgressWarning("This browser could not save local progress. Keep this tab open to finish your attempt.");
     }
   }, [activeSession, quiz, attempts, index, attemptCompletedAt, attemptCompletedLocal]);
+
+  // Move reading focus to the new question so keyboard and screen-reader users
+  // follow the session without the layout jumping.
+  useEffect(() => {
+    if (!quiz || lastIndexRef.current === index) return;
+    lastIndexRef.current = index;
+    questionHeadingRef.current?.focus();
+  }, [index, quiz]);
+
+  // Dialog behaviour: Escape closes, background scroll locks, focus returns.
+  useEffect(() => {
+    if (!isImportModalOpen) return;
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsImportModalOpen(false);
+    };
+    document.body.style.overflow = "hidden";
+    document.addEventListener("keydown", onKeyDown);
+    modalRef.current?.focus();
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previouslyFocused?.focus?.();
+    };
+  }, [isImportModalOpen]);
 
   // Handle file additions
   function handleFiles(files: FileList | File[]) {
@@ -718,6 +797,7 @@ export default function Home() {
   function goToQuestion(targetIndex: number) {
     if (!quiz) return;
     const bounded = Math.max(0, Math.min(targetIndex, quiz.questions.length - 1));
+    setNavDirection(bounded >= index ? "next" : "prev");
     const targetQuestion = quiz.questions[bounded];
     const existingAttempt = attempts[targetQuestion.id];
     setIndex(bounded);
@@ -732,9 +812,14 @@ export default function Home() {
     }
   }
 
-  function downloadAnswerSheet() {
-    if (!quiz || !answerSheet) return;
-    download(`${slug(quiz.title)}-answers.md`, answerSheet, "text/markdown;charset=utf-8");
+  // Contextual peek: real question data, anchored beside the navigator tile.
+  function showQuestionPeek(element: HTMLElement, qIndex: number) {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+    const rect = element.getBoundingClientRect();
+    const left = Math.min(rect.right + 14, window.innerWidth - 268 - 16);
+    const top = Math.min(Math.max(rect.top - 12, 16), window.innerHeight - 168);
+    setPeek({ index: qIndex, left, top });
   }
 
   function renderTopbar(statusLabel?: string) {
@@ -821,7 +906,8 @@ export default function Home() {
         score={score}
         topicStats={topicStats}
         report={report}
-        answerSheet={answerSheet}
+        exportQuiz={exportQuiz}
+        exportReport={exportReport}
         session={activeSession}
         completedAt={attemptCompletedAt}
         completedLocal={attemptCompletedLocal}
@@ -852,8 +938,9 @@ export default function Home() {
     const q = quiz.questions[index];
     const response = attempts[q.id];
     const answeredCount = Object.keys(attempts).length;
+    const peeked = peek ? quiz.questions[peek.index] : null;
     return (
-      <main className="app-shell">
+      <main className={`app-shell ${focusMode ? "focus-mode" : ""}`}>
         {renderTopbar(`session: ${answeredCount}/${quiz.questions.length} confirmed`)}
         <section className="quiz-workspace">
           <aside className="quiz-sidebar" aria-label="Session navigator">
@@ -886,6 +973,10 @@ export default function Home() {
                     type="button"
                     className={`q-nav-btn ${isActive ? "active" : ""} ${statusClass}`}
                     onClick={() => goToQuestion(qIdx)}
+                    onMouseEnter={(event) => showQuestionPeek(event.currentTarget, qIdx)}
+                    onMouseLeave={() => setPeek(null)}
+                    onFocus={(event) => showQuestionPeek(event.currentTarget, qIdx)}
+                    onBlur={() => setPeek(null)}
                     aria-label={`Question ${qIdx + 1}`}
                     aria-current={isActive ? "step" : undefined}
                   >
@@ -896,14 +987,12 @@ export default function Home() {
             </div>
 
             <div className="sidebar-actions">
-              <button
-                type="button"
-                className="button-secondary"
-                onClick={downloadAnswerSheet}
-                title="Download all available questions, answers, and explanations"
-              >
-                Download Q&amp;A <span>↓</span>
-              </button>
+              <ExportMenu
+                label="Download Q&A"
+                options={QUIZ_EXPORT_FORMATS}
+                build={exportQuiz}
+                heading="Download quiz"
+              />
               {!activeSession && (
                 <button
                   type="button"
@@ -930,10 +1019,23 @@ export default function Home() {
 
           <div className="quiz-main">
             <div className="quiz-heading">
-              <span className="eyebrow">Prompt // Q{String(index + 1).padStart(2, "0")}</span>
-              <span className="count">
-                Question {index + 1} <span>of {quiz.questions.length}</span>
-              </span>
+              <span className="eyebrow">Question {String(index + 1).padStart(2, "0")}</span>
+              <div className="quiz-heading-right">
+                <button
+                  type="button"
+                  className="focus-toggle"
+                  onClick={() => setFocusMode((value) => !value)}
+                  aria-pressed={focusMode}
+                  aria-label={focusMode ? "Exit focus mode" : "Enter focus mode"}
+                  data-tip={focusMode ? "Focus mode · on" : "Focus mode · off"}
+                >
+                  <FocusIcon size={15} />
+                  <span>{focusMode ? "Exit focus" : "Focus"}</span>
+                </button>
+                <span className="count">
+                  {index + 1} <span>of {quiz.questions.length}</span>
+                </span>
+              </div>
             </div>
             {activeSession && (
               <p className="session-progress-note">
@@ -946,7 +1048,7 @@ export default function Home() {
               </p>
             )}
 
-            <div className="quiz-card">
+            <div className="quiz-card" key={q.id} data-dir={navDirection}>
               <div className="chat-turn-header">
                 <span className="chat-role-badge">
                   <span>&gt;_</span> recall.tutor
@@ -967,17 +1069,20 @@ export default function Home() {
                 </div>
               </div>
 
-              <h1>{q.question}</h1>
+              <h1 ref={questionHeadingRef} tabIndex={-1}>
+                {q.question}
+              </h1>
 
               <div className="answer-list">
                 {(["A", "B", "C", "D"] as AnswerKey[]).map((key) => (
                   <button
                     key={key}
-                    className={`answer-option ${choice === key ? "chosen" : ""} ${
+                    className={`answer-option spotlight ${choice === key ? "chosen" : ""} ${
                       revealed && key === q.correct_answer ? "right-option" : ""
                     } ${revealed && choice === key && !response?.correct ? "wrong-option" : ""}`}
                     onClick={() => !revealed && setChoice(key)}
                     disabled={revealed}
+                    aria-pressed={choice === key}
                   >
                     <span className="answer-letter">{key}</span>
                     <span>{q.options[key]}</span>
@@ -987,7 +1092,11 @@ export default function Home() {
               </div>
 
               {revealed && (
-                <div className={`explanation ${response?.correct ? "explanation-good" : "explanation-review"}`}>
+                <div
+                  className={`explanation ${response?.correct ? "explanation-good" : "explanation-review"}`}
+                  role="status"
+                  aria-live="polite"
+                >
                   <strong>{response?.correct ? "✓ That’s right" : `✕ The correct answer is ${q.correct_answer}`}</strong>
                   <p>{q.explanation}</p>
                 </div>
@@ -1005,13 +1114,13 @@ export default function Home() {
                       <span>←</span> Previous
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="button-secondary"
-                    onClick={downloadAnswerSheet}
-                  >
-                    Download Q&amp;A <span>↓</span>
-                  </button>
+                  <ExportMenu
+                    label="Download Q&A"
+                    options={QUIZ_EXPORT_FORMATS}
+                    build={exportQuiz}
+                    heading="Download quiz"
+                    align="end"
+                  />
                   {!revealed ? (
                     <button className="button-primary" disabled={!choice} onClick={submitAnswer}>
                       Check answer <span>→</span>
@@ -1026,6 +1135,26 @@ export default function Home() {
             </div>
           </div>
         </section>
+
+        {/* Rendered outside the glass sidebar: its backdrop-filter would
+            otherwise become the containing block for this fixed preview. */}
+        {peek && peeked && (
+          <div className="hover-peek" style={{ left: peek.left, top: peek.top }} aria-hidden="true">
+            <span className="hover-peek-eyebrow">
+              Question {peek.index + 1} ·{" "}
+              {attempts[peeked.id]
+                ? attempts[peeked.id].correct
+                  ? "answered, correct"
+                  : "answered, review"
+                : "not answered"}
+            </span>
+            <strong>{peeked.question}</strong>
+            <span className="hover-peek-meta">
+              {peeked.topic_reference}
+              {peeked.chapter ? ` · ${peeked.chapter}` : ""}
+            </span>
+          </div>
+        )}
       </main>
     );
   }
@@ -1056,12 +1185,13 @@ export default function Home() {
       />
 
       <section className="minimal-landing">
-        <div className="minimal-hero">
+        <div className="minimal-hero stagger">
           <h1>
-            Make study material. <em>Ask it back.</em>
+            Make your study materials <em>ask you questions.</em>
           </h1>
           <p className="minimal-subtitle">
-            Turn your learning material into an interactive recall session.
+            Turn your notes, slides and documents into questions that help you actively recall what
+            you’ve learned.
           </p>
 
           <button
@@ -1194,7 +1324,13 @@ export default function Home() {
         {isComposerOpen && (
           <div className="composer-drawer">
             <div className="import-panel">
-              <div className="composer-tabs" role="tablist" aria-label="Study material mode">
+              <div
+                className="composer-tabs"
+                role="tablist"
+                aria-label="Study material mode"
+                data-active={composerMode}
+              >
+                <span className="composer-tab-pill" aria-hidden="true" />
                 <button
                   type="button"
                   role="tab"
@@ -1496,9 +1632,9 @@ export default function Home() {
           aria-labelledby="import-modal-title"
           onClick={(e) => {
             if (e.target === e.currentTarget) setIsImportModalOpen(false);
-          }}
+          }          }
         >
-          <div className="modal-card">
+          <div className="modal-card" ref={modalRef} tabIndex={-1}>
             <div className="modal-header">
               <h2 id="import-modal-title">Import External AI Results</h2>
               <button
@@ -1522,17 +1658,7 @@ export default function Home() {
               </label>
               <textarea
                 id="import-ai-textarea"
-                style={{
-                  width: "100%",
-                  minHeight: "160px",
-                  border: "1px solid var(--line)",
-                  background: "var(--surface-alt)",
-                  color: "var(--ink)",
-                  padding: "10px",
-                  fontFamily: "var(--mono)",
-                  fontSize: "11px",
-                  borderRadius: "4px",
-                }}
+                className="modal-textarea"
                 spellCheck={false}
                 placeholder={'{\n  "title": "Study Quiz",\n  "questions": [\n    {\n      "id": "q1",\n      "question": "...",\n      "options": { "A": "...", "B": "...", "C": "...", "D": "..." },\n      "correct_answer": "A",\n      "topic_reference": "...",\n      "explanation": "..."\n    }\n  ]\n}'}
                 value={importInputText}
@@ -1675,30 +1801,11 @@ export default function Home() {
       )}
 
       <footer className="app-footer">
-        <span>RECALL ENGINE</span>
-        <span className="status-pill">
-          <span className="status-dot" />
-          Ready
-        </span>
+        <span>Recall Lab</span>
+        <span className="footer-note">Answers stay in this browser</span>
       </footer>
     </main>
   );
-}
-
-function makeAnswerSheet(quiz: QuizFile) {
-  const seen = new Set<string>();
-  const uniqueQuestions = quiz.questions.filter((q) => {
-    if (seen.has(q.id)) return false;
-    seen.add(q.id);
-    return true;
-  });
-
-  return `# ${quiz.title} — Questions and Answers\n\n${uniqueQuestions
-    .map(
-      (q, i) =>
-        `**Question ${i + 1}**\n\n${q.question}\n\n**Answer**\n\n${q.correct_answer}. ${q.options[q.correct_answer]}\n\n**Explanation**\n\n${q.explanation}`
-    )
-    .join("\n\n---\n\n")}\n`;
 }
 
 function Results({
@@ -1707,7 +1814,8 @@ function Results({
   score,
   topicStats,
   report,
-  answerSheet,
+  exportQuiz,
+  exportReport,
   session,
   completedAt,
   completedLocal,
@@ -1723,7 +1831,8 @@ function Results({
   score: number;
   topicStats: { topic: string; total: number; missed: number }[];
   report: string;
-  answerSheet: string;
+  exportQuiz: (format: ExportFormat) => Promise<ExportFile>;
+  exportReport: (format: ExportFormat) => Promise<ExportFile>;
   session: StudySession | null;
   completedAt: string | null;
   completedLocal: string | null;
@@ -1751,7 +1860,10 @@ function Results({
                 {score} of {quiz.questions.length} answers correct
               </p>
             </div>
-            <div className="score-ring" style={{ "--score": `${percentage}%` } as React.CSSProperties}>
+            <div
+              className="score-ring"
+              style={{ "--score": `${percentage}%`, "--score-n": percentage } as React.CSSProperties}
+            >
               <span>
                 {score}
                 <small>/{quiz.questions.length}</small>
@@ -1772,18 +1884,19 @@ function Results({
                 : "Copy study report"}{" "}
               <span>↗</span>
             </button>
-            <button
-              className="button-secondary"
-              onClick={() => download(`${slug(quiz.title)}-study-report.txt`, report)}
-            >
-              Download study report
-            </button>
-            <button
-              className="button-secondary"
-              onClick={() => download(`${slug(quiz.title)}-answers.md`, answerSheet, "text/markdown;charset=utf-8")}
-            >
-              Download questions & answers
-            </button>
+            <ExportMenu
+              label="Download study report"
+              options={REPORT_EXPORT_FORMATS}
+              build={exportReport}
+              heading="Download report"
+            />
+            <ExportMenu
+              label="Download questions & answers"
+              options={QUIZ_EXPORT_FORMATS}
+              build={exportQuiz}
+              heading="Download quiz"
+              align="end"
+            />
             {onRestart && (
               <button className="button-secondary" onClick={onRestart}>
                 Restart quiz
@@ -1805,8 +1918,8 @@ function Results({
             </div>
           </div>
           <div className="topic-list">
-            {topicStats.map((topic) => (
-              <article className="topic-row" key={topic.topic}>
+            {topicStats.map((topic, topicIndex) => (
+              <article className="topic-row spotlight" key={topic.topic}>
                 <div className="topic-name">
                   <span className={`topic-indicator ${topic.missed ? "needs-work" : "mastered"}`} />
                   <div>
@@ -1822,6 +1935,7 @@ function Results({
                   <span
                     style={{
                       width: `${topic.total ? ((topic.total - topic.missed) / topic.total) * 100 : 100}%`,
+                      animationDelay: `${Math.min(topicIndex, 8) * 50}ms`,
                     }}
                   />
                 </div>
@@ -1844,7 +1958,11 @@ function Results({
             {quiz.questions.map((q, i) => {
               const attempt = attempts[q.id];
               return (
-                <article className="review-item" key={q.id}>
+                <article
+                  className="review-item spotlight"
+                  key={q.id}
+                  style={{ animationDelay: `${Math.min(i, 8) * 45}ms` }}
+                >
                   <div className="review-number">{String(i + 1).padStart(2, "0")}</div>
                   <div className="review-content">
                     <div className="question-meta">

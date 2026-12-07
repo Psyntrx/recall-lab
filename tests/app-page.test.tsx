@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { hydrateRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -249,7 +249,11 @@ describe("quiz page workflow", () => {
     expect(downloadBtns.length).toBeGreaterThan(0);
 
     fireEvent.click(downloadBtns[0]);
-    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    // The download button opens a format menu; Markdown is the first option.
+    const markdownItem = screen.getAllByRole("menuitem", { name: /markdown/i })[0];
+    expect(markdownItem).toBeTruthy();
+    fireEvent.click(markdownItem);
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
     expect(clickSpy).toHaveBeenCalledTimes(1);
     const exportedText = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();

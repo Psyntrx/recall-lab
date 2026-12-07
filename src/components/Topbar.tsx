@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { MoonIcon, PaletteIcon, PlusIcon, SunIcon, TerminalIcon } from "./Icons";
 import { THEME_COOKIE_NAME, type ThemeMode } from "@/lib/theme";
@@ -48,17 +48,84 @@ function getContrastColor(hex: string): string {
   return luminance > 0.6 ? "#111827" : "#ffffff";
 }
 
+function rgbToHsl({ r, g, b }: { r: number; g: number; b: number }) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  const delta = max - min;
+  if (delta === 0) return { h: 0, s: 0, l };
+  const s = l > 0.5 ? delta / (2 - max - min) : delta / (max + min);
+  let h: number;
+  if (max === rn) h = ((gn - bn) / delta) % 6;
+  else if (max === gn) h = (bn - rn) / delta + 2;
+  else h = (rn - gn) / delta + 4;
+  h *= 60;
+  return { h: h < 0 ? h + 360 : h, s, l };
+}
+
+function hslToRgb(h: number, s: number, l: number) {
+  const hue = ((h % 360) + 360) % 360;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = l - c / 2;
+  let triplet: [number, number, number];
+  if (hue < 60) triplet = [c, x, 0];
+  else if (hue < 120) triplet = [x, c, 0];
+  else if (hue < 180) triplet = [0, c, x];
+  else if (hue < 240) triplet = [0, x, c];
+  else if (hue < 300) triplet = [x, 0, c];
+  else triplet = [c, 0, x];
+  return {
+    r: Math.round((triplet[0] + m) * 255),
+    g: Math.round((triplet[1] + m) * 255),
+    b: Math.round((triplet[2] + m) * 255),
+  };
+}
+
+/**
+ * Writes the accent into the shared CSS variables so the ambient gradient,
+ * glass tint, buttons, rings and controls all move together.
+ */
 export function applyAccentVariables(accent: string) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   const rgb = hexToRgb(accent);
+  const dark = root.getAttribute("data-theme") === "dark";
   root.style.setProperty("--accent", accent);
   root.style.setProperty("--accent-contrast", getContrastColor(accent));
-  if (rgb) {
-    root.style.setProperty("--accent-soft", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.12)`);
-    root.style.setProperty("--accent-border", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.45)`);
-    root.style.setProperty("--accent-ring", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.24)`);
-  }
+  if (!rgb) return;
+
+  // A neighbouring hue keeps the ambient wash from reading as one flat colour.
+  const { h, s, l } = rgbToHsl(rgb);
+  const secondary = hslToRgb(h - 14, Math.min(1, s * 1.05), Math.max(0.16, l * 0.9));
+
+  root.style.setProperty("--accent-rgb", `${rgb.r}, ${rgb.g}, ${rgb.b}`);
+  root.style.setProperty("--accent-rgb-2", `${secondary.r}, ${secondary.g}, ${secondary.b}`);
+  root.style.setProperty("--accent-soft", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${dark ? 0.2 : 0.12})`);
+  root.style.setProperty("--accent-border", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${dark ? 0.56 : 0.45})`);
+  root.style.setProperty("--accent-ring", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${dark ? 0.34 : 0.24})`);
+
+  // Write the ambient light as concrete colours too. The background layer must
+  // follow the accent on every repaint, not only where `rgba(var(...))` is
+  // re-resolved, so the values are derived here once per accent/theme change.
+  const ambient = dark
+    ? { a: 0.44, b: 0.34, c: 0.22, lineA: 0.24, lineB: 0.18, hover: 0.09 }
+    : { a: 0.28, b: 0.22, c: 0.14, lineA: 0.13, lineB: 0.1, hover: 0.06 };
+  root.style.setProperty("--ambient-a", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${ambient.a})`);
+  root.style.setProperty(
+    "--ambient-b",
+    `rgba(${secondary.r}, ${secondary.g}, ${secondary.b}, ${ambient.b})`
+  );
+  root.style.setProperty("--ambient-c", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${ambient.c})`);
+  root.style.setProperty("--ambient-line-a", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${ambient.lineA})`);
+  root.style.setProperty(
+    "--ambient-line-b",
+    `rgba(${secondary.r}, ${secondary.g}, ${secondary.b}, ${ambient.lineB})`
+  );
+  root.style.setProperty("--hover-wash", `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${ambient.hover})`);
 }
 
 type AppearanceContextValue = {
@@ -86,9 +153,10 @@ export function AppearanceProvider({
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
+  // Re-derive the theme-dependent alphas whenever either axis changes.
   useEffect(() => {
     applyAccentVariables(accent);
-  }, [accent]);
+  }, [accent, theme]);
 
   const setTheme = (next: ThemeMode) => {
     setThemeState(next);
@@ -120,7 +188,7 @@ export function useAppearanceState(): AppearanceContextValue {
   useEffect(() => {
     if (ctx) return;
     applyAccentVariables(fallbackAccent);
-  }, [ctx, fallbackAccent]);
+  }, [ctx, fallbackAccent, fallbackTheme]);
 
   if (ctx) return ctx;
 
@@ -157,6 +225,24 @@ export function Topbar({
   isLink = true,
 }: TopbarProps) {
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const paletteRef = useRef<HTMLDivElement | null>(null);
+
+  // Popover dismissal: Escape or a pointer outside the control closes it.
+  useEffect(() => {
+    if (!paletteOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!paletteRef.current?.contains(event.target as Node)) setPaletteOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPaletteOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [paletteOpen]);
 
   const brandContent = (
     <>
@@ -180,14 +266,14 @@ export function Topbar({
       </div>
 
       <div className="topbar-controls">
-        <div className="accent-control-wrap">
+        <div className="accent-control-wrap" ref={paletteRef}>
           <button
             type="button"
             className="icon-control-btn"
             onClick={() => setPaletteOpen((o) => !o)}
             aria-expanded={paletteOpen}
             aria-label="Customize accent colour"
-            title="Temporary accent colour (resets on refresh)"
+            data-tip="Accent"
           >
             <PaletteIcon size={15} />
             <span className="accent-swatch-dot" style={{ backgroundColor: accent }} />
@@ -236,7 +322,7 @@ export function Topbar({
           className="icon-control-btn"
           onClick={onToggleTheme}
           aria-label={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
-          title={theme === "light" ? "Switch to dark mode" : "Switch to light mode"}
+          data-tip={`Themes · ${theme === "light" ? "Light mode" : "Dark mode"}`}
         >
           {theme === "light" ? <MoonIcon size={15} /> : <SunIcon size={15} />}
         </button>
