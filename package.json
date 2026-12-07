@@ -3,7 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "pnpm": {
-    "onlyBuiltDependencies": ["@napi-rs/canvas", "tesseract.js", "unrs-resolver"]
+    "onlyBuiltDependencies": [
+      "@napi-rs/canvas",
+      "tesseract.js",
+      "unrs-resolver"
+    ]
   },
   "scripts": {
     "copy-worker": "node scripts/copy-pdf-worker.mjs",
@@ -19,9 +23,11 @@
   "dependencies": {
     "@napi-rs/canvas": "^0.1.78",
     "@vercel/analytics": "^2.0.1",
+    "docx": "^9.16.2",
     "next": "^16.4.6",
     "openai": "^6.20.0",
     "pdfjs-dist": "^5.4.624",
+    "pdfmake": "^0.3.16",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "tesseract.js": "^6.0.1",

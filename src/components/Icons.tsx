@@ -124,6 +124,17 @@ export function CheckIcon(props: IconProps) {
   );
 }
 
+export function FocusIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <path d="M4 9V6a2 2 0 0 1 2-2h3" />
+      <path d="M20 9V6a2 2 0 0 0-2-2h-3" />
+      <path d="M4 15v3a2 2 0 0 0 2 2h3" />
+      <path d="M20 15v3a2 2 0 0 1-2 2h-3" />
+    </IconBase>
+  );
+}
+
 export function TerminalIcon(props: IconProps) {
   return (
     <IconBase {...props}>
